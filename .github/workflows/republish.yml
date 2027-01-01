@@ -1,0 +1,34 @@
+name: Republish last site
+# 새로 분석하지 않고, 마지막으로 만든 사이트를 2~3분 안에 그대로 다시 올립니다.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  pages: write
+  id-token: write
+jobs:
+  republish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Get last published site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          ID=$(gh api "repos/$REPO/actions/artifacts?name=github-pages&per_page=50" --jq '[.artifacts[] | select(.expired == false)] | sort_by(.created_at) | last | .id')
+          if [ -z "$ID" ] || [ "$ID" = "null" ]; then echo "::error::다시 올릴 사이트가 없습니다. Market Scan을 실행해 주세요."; exit 1; fi
+          gh api "repos/$REPO/actions/artifacts/$ID/zip" > last.zip
+          unzip -q last.zip && mkdir -p site && tar -xf artifact.tar -C site
+          test -s site/index.html && test -s site/results.json && ls site | head
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+          retention-days: 14
+      - id: deployment
+        uses: actions/deploy-pages@v4
