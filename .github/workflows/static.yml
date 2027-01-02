@@ -136,10 +136,14 @@ jobs:
         if: steps.plan.outputs.mode != 'skip'
         with:
           path: site
+          # Keep the original artifact name on first runs. Retries must select their own build.
+          name: ${{ github.run_attempt == '1' && 'github-pages' || format('github-pages-{0}', github.run_attempt) }}
       - name: Publish website
         if: steps.plan.outputs.mode != 'skip'
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ github.run_attempt == '1' && 'github-pages' || format('github-pages-{0}', github.run_attempt) }}
       - name: Keep records for next run
         if: steps.plan.outputs.mode != 'skip'
         continue-on-error: true
