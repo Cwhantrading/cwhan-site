@@ -1,0 +1,68 @@
+name: Cwhan Trading · Crypto
+# 암호화폐 분석: 매시간 돌고, 결과(crypto.json, log.json)만 crypto-data 브랜치에 한 벌로 덮어씁니다.
+# 분석 프로그램(scanner.py)은 비공개 저장소에서 잠깐 가져와 쓰고, 이 공개 저장소에는 남기지 않습니다.
+on:
+  schedule:
+    - cron: '7 * * * *'              # 매시간 7분 (1시간봉이 끝난 뒤)
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cwhan-crypto
+  cancel-in-progress: false
+jobs:
+  crypto:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write                # crypto-data 브랜치에 결과를 올리는 데만 씀
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install packages
+        run: python -m pip install -q pandas numpy requests
+      - name: Check price sources
+        run: |
+          # 연결만 확인한다. 200이면 정상
+          look() { echo "$1 $(curl -s -o /dev/null -m 20 -w '%{http_code}' "$2" || true)"; }
+          look 바이낸스 'https://data-api.binance.vision/api/v3/ping'
+          look 업비트 'https://api.upbit.com/v1/ticker?markets=KRW-BTC'
+          look 빗썸 'https://api.bithumb.com/v1/ticker?markets=KRW-BTC'
+          look 코인베이스 'https://api.exchange.coinbase.com/time'
+      - name: Get scanner from private repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/cwhan-scanner
+          token: ${{ secrets.SCANNER_TOKEN }}
+          path: private
+          persist-credentials: false
+      - name: Get last records
+        run: |
+          # 지난 신호 기록을 이어 쓴다. 기록이 있는데 못 읽으면 멈춰서 기록을 지킨다
+          URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"; CODE=0
+          git ls-remote --exit-code --heads "$URL" crypto-data >/dev/null || CODE=$?
+          if [ "$CODE" = 2 ]; then echo "첫 실행: 기록을 새로 시작합니다"; exit 0; fi
+          if [ "$CODE" != 0 ]; then echo "::error::지난 기록을 확인하지 못해 멈췄습니다. 다음 실행 때 다시 시도합니다."; exit 1; fi
+          git clone -q --depth 1 --branch crypto-data "$URL" coin-old
+          test -s coin-old/crypto.json && test -s coin-old/log.json
+          echo "지난 기록을 이어 씁니다"
+      - name: Scan crypto
+        env:
+          CMC_KEY: ${{ secrets.CMC_KEY }}   # 코인마켓캡 열쇠. 없으면 달러 가격은 바이낸스로 보여 줌
+        run: |
+          # 기록(로그)은 누구나 볼 수 있으므로 분석 내용을 출력하지 않는다
+          if python private/scanner.py --crypto > "$RUNNER_TEMP/crypto.log" 2>&1; then echo "분석 완료"; else
+            echo "::error::분석 실패: $(tail -n 1 "$RUNNER_TEMP/crypto.log" | cut -c1-160)"; exit 1; fi
+          python -c "import json; d=json.load(open('coin/crypto.json')); n=len(d['rows']); assert n>200 and json.load(open('coin/log.json')); print(n,'개 코인,','못 읽은 곳:',', '.join({'u':'업비트','b':'빗썸','k':'코인베이스','m':'코인마켓캡','fx':'환율'}[k] for k in [*d['miss'],*d.get('held',{})]) or '없음')"
+      - name: Save result
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          # 지난 결과를 덮어써서 저장소가 커지지 않게 한다
+          cd coin && rm -rf .git && git init -q -b crypto-data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add crypto.json log.json && git commit -q -m "crypto data"
+          git -c "http.$GITHUB_SERVER_URL/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" push -q --force "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" crypto-data
+          echo "저장 완료"
