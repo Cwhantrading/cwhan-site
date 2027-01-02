@@ -1,10 +1,13 @@
 name: Cwhan Trading · Crypto
-# 암호화폐 분석: 매시간 돌고, 결과(현물 crypto.json, log.json / 선물 futures.json, flog.json)만 crypto-data 브랜치에 한 벌로 덮어씁니다.
+# 암호화폐 분석: 매시간 돌고, 분석 결과와 1H·4H 차트(bars-*.json)를 crypto-data 브랜치에 한 벌로 덮어씁니다.
 # 분석 프로그램(scanner.py)은 비공개 저장소에서 잠깐 가져와 쓰고, 이 공개 저장소에는 남기지 않습니다.
 on:
   schedule:
     - cron: '7 * * * *'              # 매시간 7분 (1시간봉이 끝난 뒤)
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/crypto.yml']
 permissions:
   contents: read
 concurrency:
@@ -58,6 +61,7 @@ jobs:
             echo "::error::분석 실패: $(tail -n 1 "$RUNNER_TEMP/crypto.log" | cut -c1-160)"; exit 1; fi
           python -c "import json; d=json.load(open('coin/crypto.json')); n=len(d['rows']); assert n>200 and json.load(open('coin/log.json')); print(n,'개 코인,','못 읽은 곳:',', '.join({'u':'업비트','b':'빗썸','k':'코인베이스','m':'코인마켓캡','fx':'환율'}[k] for k in [*d['miss'],*d.get('held',{})]) or '없음')"
       - name: Scan futures
+        id: futures
         # 선물은 따로 돈다. 실패해도 현물은 그대로 저장되고, 선물은 지난 결과를 이어 쓴다
         continue-on-error: true
         timeout-minutes: 9
@@ -69,12 +73,37 @@ jobs:
       - name: Save result
         env:
           TOKEN: ${{ github.token }}
+          FUTURES_OK: ${{ steps.futures.outcome }}
         run: |
           # 지난 결과를 덮어써서 저장소가 커지지 않게 한다
-          if ! test -s coin/futures.json || ! test -s coin/flog.json; then
-            rm -f coin/futures.json coin/flog.json
-            if test -s coin-old/futures.json && test -s coin-old/flog.json; then cp coin-old/futures.json coin-old/flog.json coin/; fi
+          if [ "$FUTURES_OK" != success ] || ! test -s coin/futures.json || ! test -s coin/flog.json; then
+            rm -f coin/futures.json coin/flog.json coin/bars-f-*.json
+            if test -s coin-old/futures.json && test -s coin-old/flog.json; then
+              cp coin-old/futures.json coin-old/flog.json coin/
+              for f in coin-old/bars-f-*.json; do if [ -f "$f" ]; then cp "$f" coin/; fi; done
+            fi
           fi
+          # Validate the symbol list and matching candle files before publishing.
+          python - <<'PY'
+          import json, pathlib
+          base=pathlib.Path('coin')
+          for market,listing in [('s','crypto'),('f','futures')]:
+              f=base/(listing+'.json')
+              if not f.exists():continue
+              d=json.loads(f.read_text())
+              charts={}
+              for x in d['rows']:
+                  if 'book' not in x:
+                      assert market=='f' and not charts
+                      continue
+                  n=x['book']
+                  if n not in charts:
+                      data=json.loads((base/f'bars-{market}-{n}.json').read_text())
+                      assert data['kind']==market and data['at']==d['at']
+                      charts[n]=data['items']
+                  assert len(charts[n][x['t']])==2
+              print(listing,len(charts),'chart files')
+          PY
           cd coin && rm -rf .git && git init -q -b crypto-data
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
