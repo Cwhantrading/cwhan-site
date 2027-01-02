@@ -1,5 +1,5 @@
 name: Cwhan Trading · Crypto
-# 암호화폐 분석: 매시간 돌고, 결과(crypto.json, log.json)만 crypto-data 브랜치에 한 벌로 덮어씁니다.
+# 암호화폐 분석: 매시간 돌고, 결과(현물 crypto.json, log.json / 선물 futures.json, flog.json)만 crypto-data 브랜치에 한 벌로 덮어씁니다.
 # 분석 프로그램(scanner.py)은 비공개 저장소에서 잠깐 가져와 쓰고, 이 공개 저장소에는 남기지 않습니다.
 on:
   schedule:
@@ -30,6 +30,8 @@ jobs:
           look 업비트 'https://api.upbit.com/v1/ticker?markets=KRW-BTC'
           look 빗썸 'https://api.bithumb.com/v1/ticker?markets=KRW-BTC'
           look 코인베이스 'https://api.exchange.coinbase.com/time'
+          look 'OKX 선물' 'https://www.okx.com/api/v5/public/time'
+          look '바이낸스 선물(안 씀, 연결만 확인)' 'https://fapi.binance.com/fapi/v1/ping'
       - name: Get scanner from private repository
         uses: actions/checkout@v4
         with:
@@ -55,14 +57,27 @@ jobs:
           if python private/scanner.py --crypto > "$RUNNER_TEMP/crypto.log" 2>&1; then echo "분석 완료"; else
             echo "::error::분석 실패: $(tail -n 1 "$RUNNER_TEMP/crypto.log" | cut -c1-160)"; exit 1; fi
           python -c "import json; d=json.load(open('coin/crypto.json')); n=len(d['rows']); assert n>200 and json.load(open('coin/log.json')); print(n,'개 코인,','못 읽은 곳:',', '.join({'u':'업비트','b':'빗썸','k':'코인베이스','m':'코인마켓캡','fx':'환율'}[k] for k in [*d['miss'],*d.get('held',{})]) or '없음')"
+      - name: Scan futures
+        # 선물은 따로 돈다. 실패해도 현물은 그대로 저장되고, 선물은 지난 결과를 이어 쓴다
+        continue-on-error: true
+        timeout-minutes: 9
+        run: |
+          if ! grep -q -e "'--futures'" private/scanner.py; then echo "scanner.py가 아직 옛 판이라 선물은 건너뜁니다"; exit 0; fi
+          if python private/scanner.py --futures > "$RUNNER_TEMP/futures.log" 2>&1; then echo "분석 완료"; else
+            echo "::warning::선물 분석 실패(현물은 정상): $(tail -n 1 "$RUNNER_TEMP/futures.log" | cut -c1-160)"; exit 1; fi
+          python -c "import json; print(len(json.load(open('coin/futures.json'))['rows']),'개 선물')"
       - name: Save result
         env:
           TOKEN: ${{ github.token }}
         run: |
           # 지난 결과를 덮어써서 저장소가 커지지 않게 한다
+          if ! test -s coin/futures.json || ! test -s coin/flog.json; then
+            rm -f coin/futures.json coin/flog.json
+            if test -s coin-old/futures.json && test -s coin-old/flog.json; then cp coin-old/futures.json coin-old/flog.json coin/; fi
+          fi
           cd coin && rm -rf .git && git init -q -b crypto-data
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add crypto.json log.json && git commit -q -m "crypto data"
+          git add -- *.json && git commit -q -m "crypto data"
           git -c "http.$GITHUB_SERVER_URL/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)" push -q --force "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" crypto-data
           echo "저장 완료"
